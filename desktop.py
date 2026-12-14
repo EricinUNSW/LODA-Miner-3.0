@@ -18,7 +18,7 @@ actions = {"Start":("启动搜索","Start search","start.sh"),
            "Stop":("安全停止","Stop","stop.sh"),
            "Status":("运行状态","Status","desktop-status.sh"),
            "Report":("成果图鉴","Atlas","report.sh")}
-lines = ["[Desktop Entry]","Type=Application","Name=LODA Miner 3.0",
+lines = ["[Desktop Entry]","Type=Application","Name=LODA Miner 3.1",
          "Comment=Local mathematical program atlas and search controls",
          "Comment[zh_CN]=本地数学程序图鉴与挖掘控制","Terminal=false",
          "Exec="+quoted(ROOT/"report.sh"),"Icon="+str(ROOT/"sigma.svg"),

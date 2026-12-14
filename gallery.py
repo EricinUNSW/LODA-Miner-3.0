@@ -1,44 +1,86 @@
-"""Offline HTML additions, with bounded lists and no untrusted active content."""
-import html,json
-from pathlib import Path
+"""Rank retained results separately from research notes and the review backlog."""
+import html,json,re
+from adjudicate import trivial
 
-def esc(x):return html.escape(str(x))
+def esc(x): return html.escape(str(x))
 
-def render(db,body,cursor,rate,counts):
-    labels={'correction':'参考纠错线索','dispute':'待判分歧','conflict':'数据冲突','limited':'计算受限',
-            'needs_data':'待补证据','routine':'普通压缩','pending':'排队中','rejected':'未通过'}
-    def item(r):
-        detail=json.loads(r['detail'] or '{}')
+def render(db,body,cursor,rate,counts,cards):
+    groups={k:[] for k in ['精选','其他成果','普通压缩','待核','历史','已拒绝']}
+    def add(group,uid,card):
+        groups.setdefault(group,[]).append(f'<div class="entry" data-id="{esc(uid)}">{card}</div>')
+    curated=set()
+    def candidate(r,detail,note):
         ev=json.loads(r['evidence'])
-        other=(ev.get('reference') or {}).get('code','无参考')
-        diff=''
+        ref=ev.get('reference') or {}
+        difference=''
         if 'n' in detail:
-            diff=f"<p>n = {detail['n']}　候选 {esc(detail.get('candidate'))}　参考 {esc(detail.get('reference'))}　独立值 {esc(detail.get('expected') or '未知')}</p>"
-        return f"""<details><summary>{esc(r['uid'])} · {esc(r['reason'])} · {r['length']} 条</summary>
-        <p>{esc(ev['name'])}</p>{diff}<small>{esc(r['utc'])} · 额外对照 {detail.get('extra_checked',0)} 项 · {esc(detail.get('source') or '无独立判定')}</small>
-        <div class="pair"><div>候选<pre>{esc(r['code'])}</pre></div><div>参考<pre>{esc(other)}</pre></div></div></details>"""
+            difference=f"<p>n = {esc(detail['n'])} · 候选 {esc(detail.get('candidate'))} · 参考 {esc(detail.get('reference'))} · 对照 {esc(detail.get('expected') or '未知')}</p>"
+        return f"""<article><b>{esc(note)}</b><h2>{esc(r['uid'])} · {esc(ev['name'])}</h2>
+        <p>{esc(ref.get('length','—'))} → {r['length']} 条 · {esc(ref.get('steps','—'))} → {r['steps']} 步（初筛）</p>
+        {difference}<details><summary>程序对照 · {esc(r['utc'])}</summary><pre>{esc(r['code'])}</pre>
+        <pre>{esc(ref.get('code','无参考'))}</pre><small>{esc(r['hash'])}</small></details></article>"""
+    for uid,digest,record,note in db.execute('SELECT * FROM curated ORDER BY uid'):
+        r=json.loads(record)
+        curated.add((uid,digest))
+        add('精选',uid,candidate(r,{},'专项复核 · '+note))
+    seen=set()
+    grades={(u,h):s for u,h,s in db.execute('SELECT * FROM grading')}
+    for r,card in cards:
+        uid=r['uid']
+        ev=json.loads(r['evidence'])
+        ref=ev.get('reference') or {}
+        note=grades.get((uid,r['hash']),'扩展验证通过')
+        group='其他成果'
+        if note.startswith('待核'): group='待核'
+        elif uid in seen: group='历史'
+        elif ref and trivial(r['code'],ref['code']):group='普通压缩'
+        elif not ref or (ref['length']>=r['length']+2 and ref['steps']*3>=r['steps']*4):
+            group='精选'
+            note+=' · '+('快照无参考' if not ref else '结构压缩候选')
+        if not note.startswith('待核'):seen.add(uid)
+        add(group,uid,card.replace('<article>',f'<article><b>{esc(note)}</b>'))
+    labels={'correction':'参考纠错线索','limited':'计算受限','routine':'普通压缩线索','dispute':'分歧','needs_data':'待补数据','pending':'待审','conflict':'证据冲突'}
+    for r in db.execute('SELECT q.*,v.detail FROM review_queue q LEFT JOIN reviews v USING(uid,hash) ORDER BY ticket DESC'):
+        uid=r['uid']
+        if (uid,r['hash']) in curated: continue
+        if r['status']=='rejected':
+            add('已拒绝',uid,f"<p>{esc(uid)} · {esc(r['reason'])} · {esc(r['hash'][:12])}</p>")
+            continue
+        label=labels.get(r['status'],r['status'])
+        add(label,uid,candidate(r,json.loads(r['detail'] or '{}'),label+' · '+r['reason']))
     sections=[]
-    for status,label in labels.items():
-        if counts.get(status,0):
-            rows=db.execute("""SELECT q.*,r.detail FROM review_queue q LEFT JOIN reviews r USING(uid,hash)
-                WHERE q.status=? ORDER BY q.ticket DESC LIMIT 20""",(status,))
-            sections.append(f'<section><h2>{label} · {counts[status]}</h2>'+''.join(map(item,rows))+'</section>')
-    wit=''.join(f'<tr><td>{esc(u)}</td><td>{n}</td><td>{esc(v)}</td><td>{esc(s[:28])}</td></tr>'
-        for u,n,v,s in db.execute('SELECT * FROM witnesses ORDER BY rowid DESC LIMIT 100'))
-    ops=''.join(f'<tr><td>{m}</td><td>{t:,}</td><td>{w}</td></tr>' for m,t,w in db.execute('SELECT * FROM operators ORDER BY mode'))
-    history=''.join(f'<li>{esc(u)} · {esc(steps)}</li>' for u,steps in db.execute(
-        "SELECT uid,group_concat(length,' → ') FROM (SELECT uid,length FROM results ORDER BY rowid) GROUP BY uid HAVING count(*)>1 LIMIT 100"))
-    nav="""<style>body{max-width:1080px;background:#f2f5f4;color:#192e35}
-    h1{font-size:clamp(2rem,6vw,3.6rem);letter-spacing:-.04em}h2{font-size:1.3rem}
-    section,article{background:white;border:1px solid #d6e0dc}summary{cursor:pointer;padding:.5rem 0;color:#146158}
-    pre{background:#122f36;color:#d3f5eb;font:15px/1.6 monospace;border-radius:8px}
-    nav{display:flex;flex-wrap:wrap;gap:1rem;padding:1rem 0;border-bottom:2px solid #15695b}
-    nav a{text-decoration:none;font-weight:bold}td{font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
-    .pair{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,345px),1fr));gap:1rem}
-    .pair div{min-width:0}small{color:#52696b}</style>
-    <nav><b>Σ　LODA / 3.0</b><a href="#collection">收藏</a><a href="#lab">鉴定室</a><a href="#cases">反例</a><a href="#history">演化</a></nav>"""
-    more=f"""<section id="history"><h2>算法演化 · 指令数</h2><ul>{history}</ul>
-    <details><summary>算子反馈 · 编号 / 工单 / 晋升</summary><table>{ops}</table></details></section>
-    <h2 id="lab">鉴定室 · 各类最近 20 条</h2>{''.join(sections)}
-    <section id="cases"><h2>反例库 · 最近 100 个判定点</h2><table><tr><th>数列</th><th>输入</th><th>期望值</th><th>来源</th></tr>{wit}</table></section>"""
-    return body.replace('<main>', '<main>'+nav).replace('<article>','<article id="collection">',1).replace('</main>',more+'</main>')
+    for label,items in groups.items():
+        if not items:continue
+        opened=' open' if label in ('精选','其他成果') else ''
+        sections.append(f'<details class="bucket"{opened}><summary>{label} · {len(items)}</summary><div class="pages"></div>{"".join(items)}</details>')
+    witnesses=''.join(f'<li>{esc(u)}({n}) = {esc(v)} · {esc(s)}</li>' for u,n,v,s in db.execute('SELECT * FROM witnesses ORDER BY rowid DESC'))
+    page="""<style>body{background:#eef3f1;color:#163133}h1{font-size:2.2rem}summary{cursor:pointer;padding:.55rem 0}
+    .bucket>summary{font-size:1.3rem;font-weight:bold;color:#006759}.bucket{border-top:1px solid #bdcfca;padding:.5rem}
+    article b{color:#906019}small{overflow-wrap:anywhere}pre{background:#102d33;color:#def9ed}
+    input,button{padding:.6rem 1rem;border:1px solid #89aaa2;border-radius:6px;font:inherit}button{cursor:pointer}</style>
+    <h1>Σ　数学收藏馆 · 3.1</h1><input id="filter" type="search" placeholder="按编号搜索，如 365164">
+    <p>精选按专项复核、快照缺口和压缩幅度排列。普通压缩线索尚未认证。复核记录与自动验证分别统计。</p>"""
+    page+=f'<p>专项复核 {len(curated)} · 自动归档 {len(cards)} · 当前工单 {cursor:,} · 活跃吞吐 {rate:.1f}/秒</p>'
+    page+=''.join(sections)+f'<details><summary>反例库</summary><ul>{witnesses}</ul></details>'
+    page+="""<script>
+    const field=document.getElementById('filter');
+    for(const bucket of document.querySelectorAll('.bucket')){
+      const all=[...bucket.querySelectorAll('.entry')], orig=bucket.open, nav=bucket.querySelector('.pages');
+      function draw(p=0){
+        const q=field.value.trim().toUpperCase(), items=all.filter(x=>x.dataset.id.includes(q));
+        bucket.hidden=!items.length;
+        all.forEach(x=>x.hidden=true);
+        items.slice(p*12,p*12+12).forEach(x=>x.hidden=false);
+        nav.replaceChildren();
+        if(items.length>12){
+          for(const [label,i] of [['上一页',p-1],['下一页',p+1]]){
+            const b=document.createElement('button'); b.textContent=label;b.disabled=i<0||i*12>=items.length;
+            b.onclick=()=>{draw(i);bucket.scrollIntoView()};nav.append(b);
+          }
+          nav.append(' '+(p+1)+' / '+Math.ceil(items.length/12));
+        }
+      }
+      field.addEventListener('input',()=>{bucket.open=!!field.value||orig;draw()});draw();
+    }
+    </script>"""
+    return body.replace('<main>','<main>'+page+'<details><summary>运行统计、旧版隔离与复验记录</summary>').replace('</main>','</details></main>')

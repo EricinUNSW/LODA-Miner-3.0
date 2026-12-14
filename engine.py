@@ -20,6 +20,7 @@ from corpus import fingerprint, program_path, sha
 from gpu import CUDAFilter
 import validation
 import adjudicate
+import collection
 import os
 import sys
 import subprocess
@@ -89,7 +90,7 @@ def init_state(db):
     if "meta" in tables and "epochs" not in tables:
         raise ValueError("2.0 state is read-only here. Run migrate.py in a new installation.")
     db.execute("PRAGMA journal_mode=WAL")
-    db.executescript(SCHEMA + validation.SCHEMA + adjudicate.SCHEMA)
+    db.executescript(SCHEMA + validation.SCHEMA + adjudicate.SCHEMA + collection.SCHEMA)
 
 
 def corpus_db(path):
@@ -315,7 +316,7 @@ def archive(db, job, code, row, measured, cfg, manifest, changes):
     evidence = {
         "name":row["name"], "offset":row["off"], "terms":json.loads(row["terms"]),
         "prefix":cfg["prefix"], "data_source":row["source"],
-        "release":"3.0.0","epoch":get_meta(db,"identity","test"),"proof":None, "status":"verified_finite", "seed":str(job.seed),
+        "release":"3.1.0","epoch":get_meta(db,"identity","test"),"proof":None, "status":"verified_finite", "seed":str(job.seed),
         "island":job.island, "mode":job.mode, "parent":job.parent, "donor":job.donor,
         "previous":old["code"] if old else None,
         "previous_metrics":{k:old[k] for k in ("length","steps","ns")} if old else None,
@@ -443,7 +444,7 @@ def process_batch(db,data,pool,gpu,offsets,cursor,upper,cfg,snapshot,manifest,me
 def report(db,state):
     esc = lambda x:html.escape(str(x))
     cards = []
-    for row in db.execute("SELECT * FROM results ORDER BY ticket DESC LIMIT 250"):
+    for row in db.execute("SELECT * FROM results ORDER BY ticket DESC,rowid DESC"):
         evidence = json.loads(row["evidence"])
         values = ", ".join(evidence["terms"][:12])
         uid = row["uid"]
@@ -462,12 +463,12 @@ def report(db,state):
         details = f"扩展测试合计 {extended['count']} 项（含初筛） · SHA-256 {esc(extended['sha256'])} · 扩展步数 {extended['metrics']['steps']}"
         if extended['baseline']:
             details += f"（基准 {extended['baseline']['steps']}）"
-        cards.append(f"<article><h2>{esc(uid)} · {esc(evidence['name'])}</h2>"
+        cards.append((row,f"<article><h2>{esc(uid)} · {esc(evidence['name'])}</h2>"
             f"<p>{esc(row['category'])} · offset {evidence['offset']} · {esc(values)}</p>"
             f"<p>{stats} · {row['ns']/1000:.1f} µs / 验证组</p>"
             f"<pre>{esc(row['code'])}</pre>{comparing}{prior}<p>有限样本验证 · 未附严格证明 · "
             f"初筛 {len(evidence['terms'])} 项 · {details} · {esc(evidence['data_source'])} · "
-            f"{esc(row['utc'])}</p><a download href='exports/{download}'>导出 ASM</a></article>")
+            f"{esc(row['utc'])}</p><a download href='exports/{download}'>导出 ASM</a></article>"))
     c = dict(db.execute("SELECT kind,n FROM counters"))
     cursor = int(get_meta(db,"cursor",0))
     queues = json.loads(get_meta(db,"queues","{}"))
@@ -503,10 +504,10 @@ def report(db,state):
     <details><summary>旧版有限样本成果隔离区</summary><ul>{old_rows}</ul></details>
     <p class="muted">最近批次各阶段入队数 · {stages}</p>
     <details><summary>各阶段累计数据</summary><table>{counters}</table></details></section>
-    {"".join(cards) or "<section>等待通过复验的新增成果。</section>"}
+
     <section><h2>旧成果复验存档</h2><ul>{"".join(legacy)}</ul></section></main></html>"""
     import gallery
-    body=gallery.render(db,body,cursor,rate,review_counts)
+    body=gallery.render(db,body,cursor,rate,review_counts,cards)
     tmp = state/f"atlas.{os.getpid()}.tmp"
     tmp.write_text(body,encoding="utf-8")
     tmp.replace(state/"atlas.html")
@@ -532,7 +533,7 @@ def init_session(db,snapshot,cfg):
     if before != identity:
         raise ValueError("Snapshot or search parameters changed; use fresh state_dir")
     if not db.execute("SELECT 1 FROM epochs WHERE identity=?",(identity,)).fetchone():
-        db.execute("INSERT INTO epochs(first_ticket,identity,version) VALUES(?,?,?)",(int(get_meta(db,"cursor",0)),identity,"3.0"))
+        db.execute("INSERT INTO epochs(first_ticket,identity,version) VALUES(?,?,?)",(int(get_meta(db,"cursor",0)),identity,"3.1"))
     put_meta(db,"identity",identity)
     return manifest
 

@@ -196,7 +196,7 @@ def queue(db,record,changes):
         changes['review_uid_full']+=1
         return False
     # Bound cold records separately. Never evict disputes or supported corrections.
-    cold=db.execute("SELECT hash,length,steps FROM review_queue WHERE uid=? AND status IN ('needs_data','routine','limited') ORDER BY length,steps",(uid,)).fetchall()
+    cold=db.execute("SELECT hash,length,steps FROM review_queue WHERE uid=? AND hash NOT IN (SELECT hash FROM curated) AND status IN ('needs_data','routine','limited') ORDER BY length,steps",(uid,)).fetchall()
     if len(cold)>=8:
         if (record[4],record[5]) >= tuple(cold[-1][1:]):
             changes['review_cold_limit']+=1

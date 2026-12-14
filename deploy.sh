@@ -8,6 +8,7 @@ state=$(cd "$old" && python3 engine.py state)
 snapshot=$(cd "$old" && python3 -c 'import json,pathlib;print(pathlib.Path(json.load(open("config.json"))["snapshot"]).resolve())')
 [[ -f "$state/search.sqlite3" && -f "$snapshot/index.sqlite3" ]] || exit 1
 ./install.sh
+if [[ -f "$old/.cuda/nvidia/cuda_nvrtc/lib/libnvrtc.so.12" ]]; then cp -aL "$old/.cuda" .cuda; fi
 ./test.sh --index "$snapshot"
 python3 migrate.py --rehearse-db "$state/search.sqlite3"
 resume=0
@@ -24,6 +25,7 @@ recover(){
 trap recover EXIT
 "$old/stop.sh"
 python3 migrate.py "$old"
+python3 collection.py
 printf '%s\n' "$old" > .previous
 ./start.sh
 python3 - <<'PY'
@@ -34,9 +36,10 @@ n=cursor()
 for _ in range(180):
     time.sleep(1)
     if cursor()>n:
-        print("3.0 checkpoints",n,cursor())
+        print("3.1 checkpoints",n,cursor())
         break
 else: raise SystemExit('checkpoint stalled')
 PY
 ./status.sh
+if [[ -f "${XDG_DATA_HOME:-$HOME/.local/share}/applications/loda-miner-3.desktop" ]]; then ./install-desktop.sh || echo "请手动更新桌面入口"; fi
 trap - EXIT

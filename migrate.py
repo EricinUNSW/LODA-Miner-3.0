@@ -24,7 +24,10 @@ def convert(db):
     cursor,counts=check(db)
     old=e.get_meta(db,'identity')
     require(old and len(old)==64,'missing source identity')
-    db.executescript(e.adjudicate.SCHEMA)
+    db.executescript(e.adjudicate.SCHEMA+e.evolution.SCHEMA+e.collection.SCHEMA)
+    if not e.get_meta(db,"deep32"):
+        db.execute("UPDATE review_queue SET status='pending' WHERE status='limited' AND (reason LIKE '%resource' OR reason LIKE '%timeout' OR uid='A276234')")
+        e.put_meta(db,"deep32",1)
     if not db.execute('SELECT 1 FROM epochs').fetchone():
         db.execute("INSERT INTO epochs VALUES(1,0,?,'2.0')",(old,))
         db.execute("""UPDATE review_queue SET status='pending',reason='',retry_after=0

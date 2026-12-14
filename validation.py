@@ -9,6 +9,7 @@ import tempfile
 import time
 from pathlib import Path
 from backend import Evaluation
+import evolution
 import adjudicate
 
 VERSION = 'extended-finite-v3'
@@ -229,6 +230,7 @@ def validate_one(db,worker,snapshot,state,manifest,online=False,retry=False,excl
     key = row['uid'],row['hash']
     ev = json.loads(row['evidence'])
     detail={}
+    if isinstance(worker,evolution.Deep):worker.begin()
     status,reason='rejected',''
     try:
         if ev['snapshot'] != manifest:
@@ -292,6 +294,9 @@ def validate_one(db,worker,snapshot,state,manifest,online=False,retry=False,excl
                     (baseline['steps']>0 and new['steps']*100<=85*baseline['steps'] and new['length']<=baseline['length'])):
                 raise Rejected('no_extended_improvement')
         # retain original replay evidence; refresh previous pointer to the actual current baseline
+        evolution.learn(db,uid,row['code'],(ref or {}).get('code'))
+        if isinstance(worker,evolution.Deep):
+            ev['limits'].update(max_steps=worker.workers[1].config['max_steps'],timeout_seconds=worker.workers[1].config['timeout_seconds'])
         ev['previous'] = current['code'] if current else None
         ev['previous_metrics'] = {k:current[k] for k in ('length','steps','ns')} if current else None
         ev['status'] = 'extended_finite_verified'
@@ -316,7 +321,9 @@ def validate_one(db,worker,snapshot,state,manifest,online=False,retry=False,excl
         status,reason='rejected',str(e)
     if reason.startswith(('native_','reference_native_')) and not reason.endswith('mismatch'):
         status='limited'
+    if isinstance(worker,evolution.Deep):detail['tier']=worker.tier+2
     if detail.get('expected') is not None:
+        if status=="rejected":evolution.propose(db,uid,row['code'],detail['n'],int(detail['expected']))
         db.execute("INSERT OR IGNORE INTO witnesses VALUES(?,?,?,?)",(key[0],detail['n'],detail['expected'],detail['source']))
     db.execute('INSERT OR REPLACE INTO reviews VALUES(?,?,?,?,?,?)',(*key,status,reason,json.dumps(detail),int(time.time())))
     if status!='verified':

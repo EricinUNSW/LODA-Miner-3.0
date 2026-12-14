@@ -33,6 +33,9 @@ def root_digits(f, size):
     return list(map(int,str(lo).zfill(size)))
 
 def definition(uid,off,size):
+    if uid=="A276234" and off==1 and 0<size<=1024:
+        from math import gcd
+        return [n//gcd(n,256) for n in range(1,size+1)]
     # Local, independently implemented definitions. No candidate hashes or answer tables.
     if off not in (0,1) or size>1024:
         return []

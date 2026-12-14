@@ -5,7 +5,7 @@ from adjudicate import trivial
 def esc(x): return html.escape(str(x))
 
 def render(db,body,cursor,rate,counts,cards):
-    groups={k:[] for k in ['精选','其他成果','普通压缩','待核','历史','已拒绝']}
+    groups={k:[] for k in ['精选','专项对照','其他成果','普通压缩','待核','历史','已拒绝']}
     def add(group,uid,card):
         groups.setdefault(group,[]).append(f'<div class="entry" data-id="{esc(uid)}">{card}</div>')
     curated=set()
@@ -22,7 +22,8 @@ def render(db,body,cursor,rate,counts,cards):
     for uid,digest,record,note in db.execute('SELECT * FROM curated ORDER BY uid'):
         r=json.loads(record)
         curated.add((uid,digest))
-        add('精选',uid,candidate(r,{},'专项复核 · '+note))
+        group='精选' if 'origin' not in r or (uid in ('A290106','A336651') and '/miner/' in r['origin']) else '专项对照'
+        add(group,uid,candidate(r,{},'专项复核 · '+note)+f'<a href="exports/{digest}.asm" download>导出 ASM</a>')
     seen=set()
     grades={(u,h):s for u,h,s in db.execute('SELECT * FROM grading')}
     for r,card in cards:
@@ -58,7 +59,7 @@ def render(db,body,cursor,rate,counts,cards):
     .bucket>summary{font-size:1.3rem;font-weight:bold;color:#006759}.bucket{border-top:1px solid #bdcfca;padding:.5rem}
     article b{color:#906019}small{overflow-wrap:anywhere}pre{background:#102d33;color:#def9ed}
     input,button{padding:.6rem 1rem;border:1px solid #89aaa2;border-radius:6px;font:inherit}button{cursor:pointer}</style>
-    <h1>Σ　数学收藏馆 · 3.1</h1><input id="filter" type="search" placeholder="按编号搜索，如 365164">
+    <h1>Σ　数学收藏馆 · 3.2</h1><input id="filter" type="search" placeholder="按编号搜索，如 365164">
     <p>精选按专项复核、快照缺口和压缩幅度排列。普通压缩线索尚未认证。复核记录与自动验证分别统计。</p>"""
     page+=f'<p>专项复核 {len(curated)} · 自动归档 {len(cards)} · 当前工单 {cursor:,} · 活跃吞吐 {rate:.1f}/秒</p>'
     page+=''.join(sections)+f'<details><summary>反例库</summary><ul>{witnesses}</ul></details>'

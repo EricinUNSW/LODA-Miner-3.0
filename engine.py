@@ -21,6 +21,7 @@ from gpu import CUDAFilter
 import validation
 import adjudicate
 import collection
+import evolution
 import os
 import sys
 import subprocess
@@ -90,7 +91,7 @@ def init_state(db):
     if "meta" in tables and "epochs" not in tables:
         raise ValueError("2.0 state is read-only here. Run migrate.py in a new installation.")
     db.execute("PRAGMA journal_mode=WAL")
-    db.executescript(SCHEMA + validation.SCHEMA + adjudicate.SCHEMA + collection.SCHEMA)
+    db.executescript(SCHEMA + validation.SCHEMA + adjudicate.SCHEMA + collection.SCHEMA + evolution.SCHEMA)
 
 
 def corpus_db(path):
@@ -178,6 +179,8 @@ def plan(db, data, offsets, cursor, cfg, upper):
     weights={mode:1+min(5,10000*wins/(1000+trials)) for mode,trials,wins in db.execute("SELECT * FROM operators")}
     population = {row["island"]:row for row in db.execute("SELECT * FROM population")}
     result = []
+    pattern=db.execute("SELECT 1 FROM patterns LIMIT 1").fetchone()
+    repair=db.execute('SELECT * FROM repairs ORDER BY rowid LIMIT 1').fetchone()
     for ticket in range(cursor,upper):
         rng = random.Random(f'{cfg["seed"]}:{ticket}')
         seed, island = rng.getrandbits(64), ticket%4
@@ -203,6 +206,15 @@ def plan(db, data, offsets, cursor, cfg, upper):
             if island in (0,2) and island in population and ticket%3 == 0:
                 parent = population[island]["code"]
                 mode = 2
+        if target and pattern and evolution.transfer(parent) and db.execute(
+                "INSERT OR IGNORE INTO transferred VALUES(?,'mod-neq')",(uid,)).rowcount:
+            mode,donor=8,evolution.transfer(parent)
+        elif repair and island==2:
+            uid,donor,parent=tuple(repair)
+            off=data.execute("SELECT off FROM data WHERE uid=?",(uid,)).fetchone()[0]
+            mode=9
+            db.execute('DELETE FROM repairs WHERE uid=?',(uid,))
+            repair=None
         result.append(Job(ticket,seed,island,uid,off,mode,parent,donor))
     return result
 
@@ -316,7 +328,7 @@ def archive(db, job, code, row, measured, cfg, manifest, changes):
     evidence = {
         "name":row["name"], "offset":row["off"], "terms":json.loads(row["terms"]),
         "prefix":cfg["prefix"], "data_source":row["source"],
-        "release":"3.1.1","epoch":get_meta(db,"identity","test"),"proof":None, "status":"verified_finite", "seed":str(job.seed),
+        "release":"3.2.0","epoch":get_meta(db,"identity","test"),"proof":None, "status":"verified_finite", "seed":str(job.seed),
         "island":job.island, "mode":job.mode, "parent":job.parent, "donor":job.donor,
         "previous":old["code"] if old else None,
         "previous_metrics":{k:old[k] for k in ("length","steps","ns")} if old else None,
@@ -349,7 +361,7 @@ def process_batch(db,data,pool,gpu,offsets,cursor,upper,cfg,snapshot,manifest,me
     jobs = plan(db,data,offsets,cursor,cfg,upper)
     db.executemany("INSERT INTO operators VALUES(?,?,0) ON CONFLICT(mode) DO UPDATE SET trials=trials+excluded.trials",
                    Counter(j.mode for j in jobs).items())
-    codes = pool.batch(lambda w,j:w.generate(j.seed,j.mode,j.parent,j.donor),jobs)
+    codes = pool.batch(lambda w,j:j.donor if j.mode in (8,9) else w.generate(j.seed,j.mode,j.parent,j.donor),jobs)
     phase(delta,"generate",tick)
     unique = []
     for job, program in zip(jobs,codes):
@@ -357,7 +369,10 @@ def process_batch(db,data,pool,gpu,offsets,cursor,upper,cfg,snapshot,manifest,me
             delta["invalid_generation"] += 1
             improve_task(db,job.uid,job.ticket,False)
             continue
-        code = adjusted(program,job.offset)
+        if job.mode in (8,9):delta['pattern_transfer' if job.mode==8 else 'repair_attempt']+=1
+        compact=evolution.clean(program)
+        if evolution.body(compact)!=evolution.body(program):delta['simplified']+=1
+        code = adjusted(compact,job.offset)
         delta["loops_generated"] += bool(re.search(r"^\s*lpb\b",code,re.M))
         key = hashlib.sha256((str(job.uid)+"\0"+code).encode()).digest()
         inserted = db.execute("INSERT OR IGNORE INTO seen VALUES(?,?)",(key,job.ticket)).rowcount
@@ -444,6 +459,10 @@ def process_batch(db,data,pool,gpu,offsets,cursor,upper,cfg,snapshot,manifest,me
 def report(db,state):
     (state/"exports").mkdir(parents=True,exist_ok=True)
     esc = lambda x:html.escape(str(x))
+    for digest,record in db.execute('SELECT hash,record FROM curated'):
+        if not re.fullmatch('[0-9a-f]{64}',digest):continue
+        dst=state/'exports'/(digest+'.asm')
+        if not dst.exists():dst.write_text(json.loads(record)['code'])
     cards = []
     for row in db.execute("SELECT * FROM results ORDER BY ticket DESC,rowid DESC"):
         evidence = json.loads(row["evidence"])
@@ -529,12 +548,12 @@ def init_session(db,snapshot,cfg):
     identity = h(json.dumps(["generation-3",manifest,cfg["seed"],cfg["batch"],cfg["audit_per_batch"],
                              cfg["max_steps"],cfg["max_cells"],cfg["timeout_seconds"],cfg["max_address_mib"],
                              sha(ROOT/"bin/worker"),
-                             sha(Path(__file__)),sha(ROOT/"backend.py"),sha(ROOT/"validation.py"),sha(ROOT/"adjudicate.py"),sha(ROOT/"gpu.py"),sha(ROOT/"safe_vm.h"),sha(ROOT/"filter.cu")],sort_keys=True))
+                             sha(Path(__file__)),sha(ROOT/"backend.py"),sha(ROOT/"validation.py"),sha(ROOT/"adjudicate.py"),sha(ROOT/"gpu.py"),sha(ROOT/"evolution.py"),sha(ROOT/"safe_vm.h"),sha(ROOT/"filter.cu")],sort_keys=True))
     before = get_meta(db,"identity",identity)
     if before != identity:
         raise ValueError("Snapshot or search parameters changed; use fresh state_dir")
     if not db.execute("SELECT 1 FROM epochs WHERE identity=?",(identity,)).fetchone():
-        db.execute("INSERT INTO epochs(first_ticket,identity,version) VALUES(?,?,?)",(int(get_meta(db,"cursor",0)),identity,"3.1"))
+        db.execute("INSERT INTO epochs(first_ticket,identity,version) VALUES(?,?,?)",(int(get_meta(db,"cursor",0)),identity,"3.2"))
     put_meta(db,"identity",identity)
     return manifest
 
@@ -644,12 +663,12 @@ def validate_only(cfg,snapshot,state,limit,online,retry):
         with db:
             manifest=init_session(db,snapshot,cfg)
         checked=set()
-        with Pool(dict(cfg,workers=1),snapshot) as pool:
+        with evolution.Deep(cfg,snapshot) as deep:
             for _ in range(limit):
                 if STOP:
                     break
                 with db:
-                    outcome=validation.validate_one(db,pool.workers[0],snapshot,state,manifest,
+                    outcome=validation.validate_one(db,deep,snapshot,state,manifest,
                                                     online=online,retry=retry,exclude=checked)
                 if outcome is None:
                     break

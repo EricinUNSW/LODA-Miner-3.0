@@ -18,6 +18,7 @@ recover(){
   trap - EXIT
   if ((code)); then
     if [[ -e run/worker.lock ]]; then ./stop.sh || exit "$code"; fi
+    if [[ -f backups/legacy/move.json ]]; then python3 relocate.py restore || exit 1; fi
     if ((resume)); then "$old/start.sh"; fi
   fi
   exit "$code"
@@ -26,6 +27,7 @@ trap recover EXIT
 "$old/stop.sh"
 python3 migrate.py "$old"
 python3 collection.py
+if [[ ${2:-} == --consolidate ]]; then python3 relocate.py "$old"; fi
 printf '%s\n' "$old" > .previous
 ./start.sh
 python3 - <<'PY'
@@ -36,10 +38,14 @@ n=cursor()
 for _ in range(180):
     time.sleep(1)
     if cursor()>n:
-        print("3.1 checkpoints",n,cursor())
+        print("3.2 checkpoints",n,cursor())
         break
 else: raise SystemExit('checkpoint stalled')
 PY
 ./status.sh
 if [[ -f "${XDG_DATA_HOME:-$HOME/.local/share}/applications/loda-miner-3.desktop" ]]; then ./install-desktop.sh || echo "请手动更新桌面入口"; fi
 trap - EXIT
+if [[ -f backups/legacy/move.json ]]; then
+  icon="${XDG_DATA_HOME:-$HOME/.local/share}/applications/loda-miner-2.desktop"
+  if [[ -f "$icon" ]] && grep -Fq "${PWD%/*}/LODA-Miner-2.0" "$icon"; then mv "$icon" backups/legacy/; fi
+fi

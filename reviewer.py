@@ -1,7 +1,7 @@
 """Single writer for review decisions. A crash leaves the request pending."""
 import fcntl, os, sys, time
 from pathlib import Path
-from backend import Pool
+from evolution import Deep
 import validation, engine
 
 def main():
@@ -14,10 +14,10 @@ def main():
         with db:
             manifest=engine.init_session(db,snap,cfg)
         online=cfg.get('validation_online',False)
-        with Pool(dict(cfg,workers=1),snap) as pool:
+        with Deep(cfg,snap) as deep:
             while os.getppid()==parent and not (state/'stop').exists():
                 with db:
-                    outcome=validation.validate_one(db,pool.workers[0],snap,state,manifest,online)
+                    outcome=validation.validate_one(db,deep,snap,state,manifest,online)
                 if not outcome or online:
                     time.sleep(2)
 

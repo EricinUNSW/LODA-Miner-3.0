@@ -16,3 +16,5 @@ __pycache__/
 /.deployment.log
 /v2-test-*/
 /v3-test-*/
+/backups/
+/.release.lock

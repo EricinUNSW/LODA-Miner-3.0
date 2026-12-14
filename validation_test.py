@@ -76,6 +76,11 @@ def regression(dbpath=None):
             assert db.execute('select count(*) from results').fetchone()[0]==1
             assert db.execute("select credit from rewards where uid=?",(uid,)).fetchone()[0]==96
             assert db.execute("select sum(wins) from operators").fetchone()[0]==1
+            assert not (state/"exports").exists()
+            engine.report(db,state)
+            saved=db.execute("SELECT hash,code FROM results").fetchone()
+            assert (state/"exports"/(saved[0]+".asm")).read_text()==saved[1]
+            assert (state/"atlas.html").is_file()
             assert json.loads(db.execute('select evidence from results').fetchone()[0])['extended']['count']==536
             print('PASS pinned LFS hash, sparse checkpoints, real native overfit rejection, correct program promotion')
         if dbpath:

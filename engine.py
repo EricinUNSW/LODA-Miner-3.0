@@ -316,7 +316,7 @@ def archive(db, job, code, row, measured, cfg, manifest, changes):
     evidence = {
         "name":row["name"], "offset":row["off"], "terms":json.loads(row["terms"]),
         "prefix":cfg["prefix"], "data_source":row["source"],
-        "release":"3.1.0","epoch":get_meta(db,"identity","test"),"proof":None, "status":"verified_finite", "seed":str(job.seed),
+        "release":"3.1.1","epoch":get_meta(db,"identity","test"),"proof":None, "status":"verified_finite", "seed":str(job.seed),
         "island":job.island, "mode":job.mode, "parent":job.parent, "donor":job.donor,
         "previous":old["code"] if old else None,
         "previous_metrics":{k:old[k] for k in ("length","steps","ns")} if old else None,
@@ -442,6 +442,7 @@ def process_batch(db,data,pool,gpu,offsets,cursor,upper,cfg,snapshot,manifest,me
 
 
 def report(db,state):
+    (state/"exports").mkdir(parents=True,exist_ok=True)
     esc = lambda x:html.escape(str(x))
     cards = []
     for row in db.execute("SELECT * FROM results ORDER BY ticket DESC,rowid DESC"):
